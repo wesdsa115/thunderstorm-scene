@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { SCENE_DURATION } from './config';
 import { clamp, formatTime } from './timeline';
 import type { StormPhase } from './types';
@@ -9,6 +10,7 @@ interface StormHudProps {
   onTogglePlay: () => void;
   onToggleMute: () => void;
   onRestart: () => void;
+  controls?: ReactNode;
 }
 
 function PlayIcon() {
@@ -66,6 +68,7 @@ export function StormHud({
   onTogglePlay,
   onToggleMute,
   onRestart,
+  controls,
 }: StormHudProps) {
   const safeElapsed = clamp(elapsedSeconds, 0, SCENE_DURATION);
   const progress = (safeElapsed / SCENE_DURATION) * 100;
@@ -163,6 +166,7 @@ export function StormHud({
             <RestartIcon />
             <span>Restart</span>
           </button>
+          {controls}
         </div>
 
         <p className="storm-hud__credit">
