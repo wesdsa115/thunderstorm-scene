@@ -10,6 +10,8 @@ import { LightningSystem } from './lightningSystem';
 import { RainSystem } from './rainSystem';
 import { StormHud } from './StormHud';
 import { StormOverlay } from './StormOverlay';
+import { StormControls } from './StormControls';
+import { loadSettings, saveSettings, type StormSettings } from './settings';
 import {
   firstFlashDelay,
   flashEnergyAt,
@@ -22,15 +24,15 @@ interface ThunderStrikePlan {
   delay: number;
 }
 
-function buildThunderPlan(): ThunderStrikePlan[] {
+function buildThunderPlan(lightningFrequency = 1): ThunderStrikePlan[] {
   const plan: ThunderStrikePlan[] = [];
-  let t = firstFlashDelay();
+  let t = firstFlashDelay(lightningFrequency);
   while (t < LIFECYCLE.flashStopAt) {
     plan.push({
       flashAt: t,
       delay: THUNDER_DELAY.min + Math.random() * (THUNDER_DELAY.max - THUNDER_DELAY.min),
     });
-    t += nextFlashGap();
+    t += nextFlashGap(lightningFrequency);
   }
   return plan;
 }
@@ -42,6 +44,10 @@ interface StormController {
   togglePlay(): void;
   restart(): void;
   setMuted(muted: boolean): void;
+  applySettings(settings: StormSettings): void;
+  /** Trigger an immediate extra lightning strike (when running). */
+  strikeNow(): void;
+  screenshot(): void;
 }
 
 interface TimelineState {
@@ -83,6 +89,12 @@ export function Thunderstorm() {
   const [muted, setMuted] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [needsAudioGesture, setNeedsAudioGesture] = useState(false);
+  const [settings, setSettings] = useState<StormSettings>(() => loadSettings());
+  const settingsRef = useRef(settings);
+  const [controlsOpen, setControlsOpen] = useState(false);
+  const [strikes, setStrikes] = useState(0);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const rootRef = useRef<HTMLElement>(null);
 
   useEffect(() => {
     const host = hostRef.current;
@@ -93,6 +105,8 @@ export function Thunderstorm() {
 
     // Everything below belongs to this effect invocation only.
     const audio = new StormAudioEngine(mutedRef.current);
+    audio.setVolume(settingsRef.current.volume);
+    audio.setWindLevel(settingsRef.current.wind);
     let environment: StormEnvironment | null = null;
     let rain: RainSystem | null = null;
     let lightning: LightningSystem | null = null;
@@ -166,7 +180,12 @@ export function Thunderstorm() {
       lastUiSecond = SCENE_DURATION;
       if (!disposed) {
         setElapsed(SCENE_DURATION);
-        setPhase('finished');
+        if (settingsRef.current.loop) {
+          // Loop: restart seamlessly.
+          window.setTimeout(() => { if (!disposed) startScene(); }, 600);
+        } else {
+          setPhase('finished');
+        }
       }
     };
 
@@ -194,7 +213,8 @@ export function Thunderstorm() {
         const energy = flashEnergyAt(flashTime);
         // Only draw the bolt if we are close to its time; skip catch-up bursts.
         if (energy > 0 && elapsedNow - flashTime <= 0.5) {
-          lightning?.trigger(energy);
+          lightning?.trigger(settingsRef.current.flashSafe ? energy * 0.45 : energy);
+          if (!disposed) setStrikes((n) => n + 1);
         }
         timeline.flashIndex += 1;
       }
@@ -203,7 +223,8 @@ export function Thunderstorm() {
       rain.update(delta);
       rain.setFade(rainVisualLevelAt(elapsedNow));
 
-      const flashLevel = lightning.update(delta);
+      const rawFlash = lightning.update(delta);
+      const flashLevel = settingsRef.current.flashSafe ? rawFlash * 0.4 : rawFlash;
       environment.applyFlash(flashLevel);
       environment.render();
 
@@ -232,7 +253,8 @@ export function Thunderstorm() {
       clearFinishTimer();
       stopLoop();
 
-      const thunderPlan = buildThunderPlan();
+      const thunderPlan = buildThunderPlan(settingsRef.current.lightning);
+      if (!disposed) setStrikes(0);
       timeline.flashTimes = thunderPlan.map((item) => item.flashAt);
       timeline.flashIndex = 0;
 
@@ -347,10 +369,42 @@ export function Thunderstorm() {
       try {
         environment = createStormEnvironment(host, assets);
         rain = new RainSystem();
+        rain.setAmount(settingsRef.current.rain);
+        rain.setWind(settingsRef.current.wind);
         lightning = new LightningSystem(environment.scene, (delaySeconds) => {
           audio.scheduleThunder(delaySeconds);
         });
         environment.scene.add(rain.points);
+
+        // Drag-to-look: pointer drag on the canvas rotates the view a little.
+        let dragging = false; let lastX = 0; let lastY = 0; let yaw = 0; let pitch = 0;
+        const canvas = environment.renderer.domElement;
+        canvas.style.touchAction = 'none';
+        const onDown = (e: PointerEvent) => { dragging = true; lastX = e.clientX; lastY = e.clientY; canvas.setPointerCapture(e.pointerId); };
+        const onMove = (e: PointerEvent) => {
+          if (!dragging) return;
+          const dx = e.clientX - lastX; const dy = e.clientY - lastY;
+          lastX = e.clientX; lastY = e.clientY;
+          yaw = Math.max(-35, Math.min(35, yaw + dx * 0.12));
+          pitch = Math.max(-16, Math.min(20, pitch - dy * 0.1));
+          environment?.setLookOffset(yaw, pitch);
+          if (!timeline.running) renderIdle();
+        };
+        const onUp = () => { dragging = false; };
+        const onDbl = () => { yaw = 0; pitch = 0; environment?.setLookOffset(0, 0); if (!timeline.running) renderIdle(); };
+        canvas.addEventListener('pointerdown', onDown);
+        canvas.addEventListener('pointermove', onMove);
+        canvas.addEventListener('pointerup', onUp);
+        canvas.addEventListener('pointercancel', onUp);
+        canvas.addEventListener('dblclick', onDbl);
+        const removeLook = () => {
+          canvas.removeEventListener('pointerdown', onDown);
+          canvas.removeEventListener('pointermove', onMove);
+          canvas.removeEventListener('pointerup', onUp);
+          canvas.removeEventListener('pointercancel', onUp);
+          canvas.removeEventListener('dblclick', onDbl);
+        };
+        void removeLook;
 
         audio.setSourceAudio(assets.audio);
         audio.setMuted(mutedRef.current);
@@ -380,6 +434,7 @@ export function Thunderstorm() {
           window.removeEventListener('resize', onResize);
           resizeObserver?.disconnect();
           resizeObserver = null;
+          removeLook();
         };
 
         setProgress(1);
@@ -389,6 +444,29 @@ export function Thunderstorm() {
           restart: startScene,
           setMuted: (nextMuted: boolean) => {
             audio.setMuted(nextMuted);
+          },
+          applySettings: (next: StormSettings) => {
+            audio.setVolume(next.volume);
+            audio.setWindLevel(next.wind);
+            rain?.setAmount(next.rain);
+            rain?.setWind(next.wind);
+            if (!timeline.running) renderIdle();
+          },
+          strikeNow: () => {
+            if (!timeline.running || !lightning) return;
+            audio.unlock();
+            lightning.trigger(settingsRef.current.flashSafe ? 0.45 : 1);
+            setStrikes((n) => n + 1);
+          },
+          screenshot: () => {
+            if (!environment) return;
+            try {
+              const url = environment.captureFrame();
+              const a = document.createElement('a');
+              a.href = url;
+              a.download = `thunderstorm-${new Date().toISOString().replace(/[:.]/g, '-')}.png`;
+              a.click();
+            } catch { /* canvas tainted or unavailable */ }
           },
         };
         controllerRef.current = assignedController;
@@ -459,8 +537,42 @@ export function Thunderstorm() {
     controllerRef.current?.setMuted(next);
   }, []);
 
+  const handleSettingsChange = useCallback((next: StormSettings) => {
+    settingsRef.current = next;
+    setSettings(next);
+    saveSettings(next);
+    controllerRef.current?.applySettings(next);
+  }, []);
+
+  const toggleFullscreen = useCallback(async () => {
+    try {
+      if (document.fullscreenElement) await document.exitFullscreen();
+      else await rootRef.current?.requestFullscreen();
+    } catch { /* not allowed */ }
+  }, []);
+
+  // Fullscreen state + keyboard shortcuts.
+  useEffect(() => {
+    const onFs = () => setIsFullscreen(!!document.fullscreenElement);
+    document.addEventListener('fullscreenchange', onFs);
+    const onKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return;
+      if (e.code === 'Space') { e.preventDefault(); controllerRef.current?.togglePlay(); }
+      else if (e.key === 'r' || e.key === 'R') controllerRef.current?.restart();
+      else if (e.key === 'm' || e.key === 'M') handleToggleMute();
+      else if (e.key === 's' || e.key === 'S') setControlsOpen((o) => !o);
+      else if (e.key === 'f' || e.key === 'F') void toggleFullscreen();
+      else if (e.key === 'l' || e.key === 'L') controllerRef.current?.strikeNow();
+      else if (e.key === 'Escape') setControlsOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => { document.removeEventListener('fullscreenchange', onFs); window.removeEventListener('keydown', onKey); };
+  }, [handleToggleMute, toggleFullscreen]);
+
   return (
     <section
+      ref={rootRef}
       className={`storm storm--${phase}`}
       aria-label="Thunderstorm scene"
       aria-busy={phase === 'loading'}
@@ -480,6 +592,19 @@ export function Thunderstorm() {
         onTogglePlay={handleTogglePlay}
         onToggleMute={handleToggleMute}
         onRestart={handleRestart}
+        controls={(
+          <StormControls
+            settings={settings}
+            open={controlsOpen}
+            phase={phase}
+            strikes={strikes}
+            onChange={handleSettingsChange}
+            onToggleOpen={() => setControlsOpen((o) => !o)}
+            onScreenshot={() => controllerRef.current?.screenshot()}
+            onFullscreen={() => void toggleFullscreen()}
+            isFullscreen={isFullscreen}
+          />
+        )}
       />
 
       <StormOverlay phase={phase} progress={progress} errorMessage={errorMessage} />
