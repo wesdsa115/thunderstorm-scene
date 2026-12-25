@@ -178,11 +178,37 @@ export class StormAudioEngine {
   private paused = false;
   private disposed = false;
   private muted: boolean;
+  /** User volume 0–1 (live). */
+  private volume = 1;
+  /** Wind level multiplier 0–2 (live). */
+  private windLevel = 1;
 
   private readonly activeSounds = new Set<ActiveSound>();
 
   constructor(muted = false) {
     this.muted = muted;
+  }
+
+  setVolume(volume: number): void {
+    this.volume = Math.min(1, Math.max(0, volume));
+    if (!this.muted) this.applyMaster();
+  }
+
+  setWindLevel(level: number): void {
+    this.windLevel = Math.min(2, Math.max(0, level));
+    if (this.windGain && this.ctx) {
+      this.windGain.gain.setTargetAtTime(AUDIO_MIX.wind * this.windLevel, this.ctx.currentTime, 0.3);
+    }
+  }
+
+  private masterLevel(): number {
+    return this.muted ? 0 : AUDIO_MIX.master * this.volume;
+  }
+
+  private applyMaster(): void {
+    if (this.ctx && this.master) {
+      this.master.gain.setTargetAtTime(this.masterLevel(), this.ctx.currentTime, 0.08);
+    }
   }
 
   /** Hand over downloaded audio; decoding waits for the user gesture. */
@@ -210,7 +236,7 @@ export class StormAudioEngine {
       // Master gain handles mute. The compressor after it is a simple limiter:
       // thunder runs hot for loudness, and the limiter keeps peaks from clipping.
       const master = this.ctx.createGain();
-      master.gain.value = this.muted ? 0 : AUDIO_MIX.master;
+      master.gain.value = this.masterLevel();
 
       const limiter = this.ctx.createDynamicsCompressor();
       limiter.threshold.value = -4;
@@ -429,8 +455,8 @@ export class StormAudioEngine {
       wg.cancelScheduledValues(now);
       wg.setValueAtTime(0, now);
       wg.setValueAtTime(0, startAt);
-      wg.linearRampToValueAtTime(AUDIO_MIX.wind, startAt + LIFECYCLE.rainFadeIn);
-      wg.setValueAtTime(AUDIO_MIX.wind, startAt + LIFECYCLE.rainFadeOutStart);
+      wg.linearRampToValueAtTime(AUDIO_MIX.wind * this.windLevel, startAt + LIFECYCLE.rainFadeIn);
+      wg.setValueAtTime(AUDIO_MIX.wind * this.windLevel, startAt + LIFECYCLE.rainFadeOutStart);
       wg.linearRampToValueAtTime(0, startAt + SCENE_DURATION);
 
       this.windSource = windSource;
@@ -454,9 +480,8 @@ export class StormAudioEngine {
     const master = this.master;
     if (this.disposed || !ctx || !master) return;
 
-    const now = ctx.currentTime;
-    master.gain.cancelScheduledValues(now);
-    master.gain.setTargetAtTime(muted ? 0 : AUDIO_MIX.master, now, 0.08);
+    void ctx; void master;
+    this.applyMaster();
   }
 
   /**
