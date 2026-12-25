@@ -47,10 +47,12 @@ function randomBetween(min: number, max: number): number {
   return min + Math.random() * (max - min);
 }
 
-export function firstFlashDelay(): number {
-  return randomBetween(LIGHTNING_TIMING.firstMin, LIGHTNING_TIMING.firstMax);
+export function firstFlashDelay(frequency = 1): number {
+  const f = Math.max(0.2, frequency);
+  return randomBetween(LIGHTNING_TIMING.firstMin, LIGHTNING_TIMING.firstMax) / f;
 }
 
-export function nextFlashGap(): number {
-  return randomBetween(LIGHTNING_TIMING.gapMin, LIGHTNING_TIMING.gapMax);
+export function nextFlashGap(frequency = 1): number {
+  const f = Math.max(0.2, frequency);
+  return randomBetween(LIGHTNING_TIMING.gapMin, LIGHTNING_TIMING.gapMax) / f;
 }

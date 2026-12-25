@@ -36,9 +36,11 @@ export class RainSystem {
   private readonly spanX = this.halfWidth * 2;
   private readonly spanZ = this.halfDepth * 2;
 
-  private readonly windX = -5.2;
-  private readonly windZ = 0.7;
+  private windX = -5.2;
+  private windZ = 0.7;
   private readonly fallSpeed = 24;
+  /** User rain amount 0–1.5 (multiplies opacity + drawn count). */
+  private amount = 1;
 
   private readonly baseOpacity = 0.5;
   private fade = 1;
@@ -95,12 +97,27 @@ export class RainSystem {
     this.applyFade(next);
   }
 
+  /** Live rain amount (0–1.5) from settings. */
+  setAmount(amount: number): void {
+    this.amount = Math.min(1.5, Math.max(0, amount));
+    this.applyFade(this.fade);
+  }
+
+  /** Live wind strength multiplier (0–2). */
+  setWind(strength: number): void {
+    const s = Math.min(2, Math.max(0, strength));
+    this.windX = -5.2 * s;
+    this.windZ = 0.7 * s;
+  }
+
   private applyFade(level: number): void {
     this.fade = level;
-    this.material.opacity = this.baseOpacity * level;
-    const activeCount = level <= 0.001 ? 0 : Math.max(1, Math.ceil(RAIN_COUNT * (0.35 + 0.65 * level)));
+    const effective = level * this.amount;
+    this.material.opacity = this.baseOpacity * Math.min(1, effective);
+    const frac = Math.min(1, effective);
+    const activeCount = effective <= 0.001 ? 0 : Math.max(1, Math.ceil(RAIN_COUNT * (0.35 + 0.65 * frac) * Math.min(1, this.amount)));
     this.geometry.setDrawRange(0, activeCount);
-    this.points.visible = level > 0.001;
+    this.points.visible = level > 0.001 && this.amount > 0.01;
   }
 
   /** Advance every drop and wrap it inside the rain box. */
