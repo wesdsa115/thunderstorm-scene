@@ -49,6 +49,10 @@ export interface StormEnvironment {
   /** Advance ambient animation (cloud drift). */
   update(deltaSeconds: number): void;
   render(): void;
+  /** Drag-to-look offset in degrees (yaw, pitch), clamped by caller. */
+  setLookOffset(yawDeg: number, pitchDeg: number): void;
+  /** Capture current frame as PNG data URL (for screenshot download). */
+  captureFrame(): string;
   dispose(): void;
 }
 
@@ -101,8 +105,20 @@ export function createStormEnvironment(
   scene.fog = fog;
 
   const camera = new PerspectiveCamera(CAMERA_BASE_FOV, 1, 0.1, 180);
-  camera.position.set(0, 4.6, 16.5);
-  camera.lookAt(0, 6.3, -6);
+  const CAMERA_POS = new Vector3(0, 4.6, 16.5);
+  const CAMERA_TARGET = new Vector3(0, 6.3, -6);
+  camera.position.copy(CAMERA_POS);
+  camera.lookAt(CAMERA_TARGET);
+  let lookYaw = 0;
+  let lookPitch = 0;
+  const applyLook = () => {
+    camera.position.copy(CAMERA_POS);
+    camera.lookAt(CAMERA_TARGET);
+    if (lookYaw !== 0 || lookPitch !== 0) {
+      camera.rotateY(-lookYaw * Math.PI / 180);
+      camera.rotateX(-lookPitch * Math.PI / 180);
+    }
+  };
 
   const resize = () => {
     const rect = host.getBoundingClientRect();
@@ -336,6 +352,17 @@ export function createStormEnvironment(
     renderer.render(scene, camera);
   };
 
+  const setLookOffset = (yawDeg: number, pitchDeg: number) => {
+    lookYaw = MathUtils.clamp(yawDeg, -35, 35);
+    lookPitch = MathUtils.clamp(pitchDeg, -16, 20);
+    applyLook();
+  };
+
+  const captureFrame = () => {
+    render();
+    return renderer.domElement.toDataURL('image/png');
+  };
+
   let disposed = false;
   const dispose = () => {
     if (disposed) return;
@@ -351,7 +378,7 @@ export function createStormEnvironment(
     canvas.remove();
   };
 
-  return { scene, camera, renderer, resize, applyFlash, update, render, dispose };
+  return { scene, camera, renderer, resize, applyFlash, update, render, setLookOffset, captureFrame, dispose };
 }
 
 // ---------------------------------------------------------------------------
